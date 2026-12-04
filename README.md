@@ -6,8 +6,8 @@ FeinChat is a portable Windows app for text conversations with language models. 
 
 ## Get started
 
-1. Download `FeinChat-Windows-x64.zip` from the GitHub **Releases** page and extract the entire archive to a writable folder.
-2. Run `FeinChat.exe` from that folder. The ZIP includes the runtime and needs no installer.
+1. Download `FeinChat-Windows-x64.7z` from the GitHub **Releases** page and extract the entire archive to a writable folder.
+2. Run `FeinChat.exe` from that folder. The .7z includes the runtime and needs no installer.
 3. Click **New chat**. On first use, choose a provider, enter your API key, and click **Save connection**. You can enter a default text model ID when you save the connection.
 4. If you left the model ID blank, open **Chat settings**. Type an ID or use **Browse models → Refresh models** to load the provider’s list and choose a model. Click **Apply to chat**.
 5. Press **Enter** to send a message or **Shift+Enter** for a new line. Replies stream as they arrive. **Stop** cancels the request and keeps the text already received.
