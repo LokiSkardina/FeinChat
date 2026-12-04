@@ -1,0 +1,35 @@
+.chat-settings-form { grid-template-columns: minmax(0, 1fr); }
+
+.chat-presets {
+  display: grid;
+  gap: 7px;
+  padding-block-end: 10px;
+  border-block-end: 1px solid var(--line);
+}
+.preset-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.preset-delete { color: var(--danger-text); }
+.preset-operation { display: grid; gap: 8px; }
+
+.chat-connection-config { display: grid; gap: 5px; }
+.chat-connection-config .section-heading > span {
+  color: var(--muted);
+  font-size: .92rem;
+  font-weight: 560;
+}
+.chat-connection-config .chat-connection {
+  color: var(--text);
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+.use-sole-connection { justify-self: start; max-inline-size: 100%; }
+
+.chat-host-warning {
+  display: grid;
+  gap: 7px;
+  padding: 9px 11px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--corner);
+  background: var(--accent-soft);
+}
+.chat-settings-form textarea { max-block-size: 44vh; font-weight: 400; }
+.chat-settings-footer { flex: 0 0 auto; padding: 11px 20px; border-block-start: 1px solid var(--line); }

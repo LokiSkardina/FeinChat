@@ -72,7 +72,7 @@ async function boot({ unwritable = false } = {}) {
       if (name.startsWith('./')) return require('../electron/' + name.slice(2));
       return require(name);
     },
-    __dirname: path.join(fixture, 'electron'), process: processStub, URL,
+    __dirname: path.join(fixture, 'electron'), process: processStub, URL, AbortController,
   }, { filename: 'electron/main.cjs' });
   await delay(0);
   const event = { sender: web, senderFrame: web.mainFrame };
@@ -96,6 +96,77 @@ async function chat(app) {
   assert.equal(JSON.stringify(result).includes(provider.apiKey), false);
   return result.state.chat;
 }
+
+test('switching a chat recipient requires consent and the next request uses only the new connection and instructions', async (t) => {
+  const calls = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    calls.push({ url: url.href, key: options.headers.Authorization, body: JSON.parse(options.body) });
+    return Response.json({ choices: [{ message: { content: 'Fixture response' }, finish_reason: 'stop' }] });
+  });
+  const a = await boot();
+  try {
+    const original = await chat(a);
+    const other = { ...provider, name: 'Other fixture', baseUrl: 'https://other.example/v1', apiKey: 'other-fixture-key' };
+    const saved = await a.request('provider:save', { provider: other });
+    assert.ok(saved.ok);
+    async function send(content, lastId) {
+      assert.equal((await a.request('generation:start', { chatId: original.id, mode: 'send', lastId, content })).ok, true);
+      for (let count = 0; count < 50; count++) {
+        const { state } = await a.request('read');
+        if (!state.running) return state.chat;
+        await delay(5);
+      }
+      assert.fail('API fixture did not finish.');
+    }
+    const prior = await send('Earlier question', null);
+    const args = { chatId: original.id, providerId: saved.savedProviderId, model: 'other/model',
+      parameters: { temperature: 0, maxTokens: null, systemInstructions: 'Use plain language.\nBe brief.', assistantName: 'Fixture Editor' } };
+    const denied = await a.request('chat:model', args);
+    assert.equal(denied.ok, false);
+    assert.match(denied.error, /Confirm the new API host/);
+    args.parameters.hostConfirmed = true;
+    const accepted = await a.request('chat:model', args);
+    assert.equal(accepted.ok, true);
+    assert.deepEqual(accepted.state.chat.messages, prior.messages);
+    assert.deepEqual(accepted.state.chat.usage, prior.usage);
+    assert.equal(accepted.state.selected.providerId, original.providerId);
+    assert.equal(calls.length, 1, 'Saving settings does not start generation');
+    const continued = await send('Next question', prior.messages.at(-1).id);
+    assert.deepEqual(calls.map(({ key }) => key), ['Bearer ' + provider.apiKey, 'Bearer ' + other.apiKey]);
+    assert.deepEqual(calls[1], { url: 'https://other.example/v1/chat/completions', key: 'Bearer ' + other.apiKey,
+      body: { model: 'other/model', stream: true, temperature: 0, messages: [
+        { role: 'system', content: args.parameters.systemInstructions }, { role: 'user', content: 'Earlier question' },
+        { role: 'assistant', content: 'Fixture response' }, { role: 'user', content: 'Next question' },
+      ] } });
+    assert.equal(continued.messages.some(({ role }) => role === 'system'), false);
+    args.parameters.systemInstructions = '';
+    args.parameters.assistantName = '';
+    assert.equal((await a.request('chat:model', args)).ok, true);
+    await send('Without instructions', continued.messages.at(-1).id);
+    assert.equal(calls[2].body.messages.some(({ role }) => role === 'system'), false);
+  } finally { a.app.quit(); }
+});
+
+test('IPC model catalog queries are explicit and use only the saved connection and its cached results', async (t) => {
+  const calls = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    calls.push({ url: url.href, method: options.method, key: options.headers.Authorization, body: options.body });
+    return Response.json({ data: [{ id: 'fixture/text-1', name: 'Fixture text model' }] });
+  });
+  const a = await boot();
+  try {
+    const current = await chat(a);
+    assert.equal((await a.request('models:read', { providerId: current.providerId })).catalog, null);
+    assert.deepEqual(calls, []);
+    const refreshed = await a.request('models:refresh', { providerId: current.providerId });
+    assert.equal(refreshed.ok, true, refreshed.error);
+    assert.deepEqual(refreshed.catalog.models, [{ id: 'fixture/text-1', name: 'Fixture text model' }]);
+    assert.deepEqual(calls, [{ url: 'https://fixture.example/v1/models', method: 'GET', key: 'Bearer ' + provider.apiKey, body: undefined }]);
+    assert.deepEqual((await a.request('models:read', { providerId: current.providerId })).catalog, refreshed.catalog);
+    assert.equal(calls.length, 1);
+    assert.equal(JSON.stringify(refreshed).includes(provider.apiKey), false);
+  } finally { a.app.quit(); }
+});
 
 test('main configures portable paths before ready and restricts windows, permissions, resources and IPC', async () => {
   const a = await boot();

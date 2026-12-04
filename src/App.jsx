@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowUp, Check, Copy, Ellipsis, Moon, Pencil, Pin, PinOff, Plus, RotateCcw, Settings as SettingsIcon,
+  ArrowUp, Check, Copy, Ellipsis, GitBranch, Moon, Pencil, Pin, PinOff, Plus, RotateCcw, Settings as SettingsIcon,
   SlidersHorizontal, Square, Sun, Trash2, X,
 } from 'lucide-react';
 import mark from '../assets/feinchat-mark.png?no-inline';
@@ -138,10 +138,11 @@ function Sidebar({
   );
 }
 
-function Messages({ chat, running, busy, edit, remove, regenerate, copy, copied, copyText, openLink }) {
+function Messages({ chat, running, busy, edit, remove, regenerate, branch, copy, copied, copyText, openLink }) {
   const ref = useRef(null);
   const atBottom = useRef(true);
   const previousChat = useRef(null);
+  const lastMessage = chat?.messages.at(-1);
   useLayoutEffect(() => {
     const scroller = ref.current;
     if (chat?.id !== previousChat.current) {
@@ -149,7 +150,7 @@ function Messages({ chat, running, busy, edit, remove, regenerate, copy, copied,
       previousChat.current = chat?.id;
     }
     if (atBottom.current) scroller.scrollTop = scroller.scrollHeight;
-  }, [chat?.id, chat?.messages]);
+  }, [chat?.id, chat?.messages.length, lastMessage?.id, lastMessage?.text, lastMessage?.status, lastMessage?.error]);
 
   return (
     <div className={`history${chat?.messages.length ? '' : ' history-empty'}`} ref={ref} onScroll={(event) => {
@@ -167,10 +168,11 @@ function Messages({ chat, running, busy, edit, remove, regenerate, copy, copied,
           {chat.messages.map((message) => {
             const isCopied = copied?.id === message.id && copied.text === message.text;
             const copyLabel = isCopied ? 'Copied' : 'Copy';
+            const assistantName = chat.assistantName || 'Assistant';
             return (
               <article className={`message ${message.role}`} key={message.id}
-                aria-label={message.role === 'user' ? 'Your message' : 'Assistant response'}>
-                {message.role === 'assistant' && <div className="message-role" aria-hidden="true">Assistant</div>}
+                aria-label={message.role === 'user' ? 'Your message' : `${assistantName} response`}>
+                {message.role === 'assistant' && <div className="message-role" aria-hidden="true">{assistantName}</div>}
                 {message.text && (
                   <div className="message-text">
                     <MarkdownMessage text={message.text} copy={copyText} openLink={openLink} />
@@ -194,6 +196,8 @@ function Messages({ chat, running, busy, edit, remove, regenerate, copy, copied,
                     <button className="icon-button" aria-label="Regenerate" title="Regenerate"
                       disabled={busy || Boolean(running)} onClick={() => regenerate(message)}><RotateCcw /></button>
                   )}
+                  <button className="icon-button" aria-label="Branch into new chat" title="Branch into new chat"
+                    disabled={busy || message.status === 'streaming'} onClick={() => branch(message)}><GitBranch /></button>
                   <button className="icon-button" aria-label="Delete" title="Delete"
                     disabled={busy || running?.chatId === chat.id} onClick={() => remove(message)}><Trash2 /></button>
                 </div>
@@ -426,6 +430,7 @@ function App() {
             <Messages chat={chat} running={running} busy={busy} copied={copied} copyText={copyText} openLink={openLink}
               edit={(message) => changeMessage(message, 'edit')} remove={(message) => changeMessage(message, 'delete')}
               regenerate={(message) => changeMessage(message, 'regenerate')}
+              branch={(message) => command(() => api.branchChat(chat.id, message.id))}
               copy={async (message) => {
                 const reply = await copyText(message.text);
                 if (reply.ok) setCopied({ id: message.id, text: message.text });
@@ -478,7 +483,8 @@ function App() {
           } : undefined} />
       )}
       {details && (
-        <ChatSettings chat={details} providers={state.providers} running={running} busy={busy} command={saveChatSettings}
+        <ChatSettings chat={details} providers={state.providers} busy={busy} command={saveChatSettings}
+          presets={state.presets} mutatePreset={command}
           close={() => setChatSettings(null)} Modal={Modal} api={api} openConnections={() => {
             setChatSettings(null);
             setSettings('connections');

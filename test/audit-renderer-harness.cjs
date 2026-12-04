@@ -134,10 +134,15 @@ async function run() {
   win.setSize(1220, 800);
   await select(scenarios[0].name, 100);
   // Reading earlier history must not jump to the end after an unrelated state update.
-  await ui(() => { document.querySelector('.history').scrollTop = 200; });
-  await delay(50);
-  const scrollBefore = await ui(() => document.querySelector('.history').scrollTop);
-  await ui(() => document.querySelector('.theme-button').click());
+  const { previousTheme, scrollBefore } = await ui(() => {
+    const history = document.querySelector('.history');
+    history.scrollTop = 200;
+    const previousTheme = document.documentElement.dataset.theme;
+    const scrollBefore = history.scrollTop;
+    document.querySelector('.theme-button').click();
+    return { previousTheme, scrollBefore };
+  });
+  await until('theme changes', () => ui((theme) => document.documentElement.dataset.theme !== theme, previousTheme));
   await settle();
   assert.equal(await ui(() => document.querySelector('.history').scrollTop), scrollBefore);
   // Copy status describes the text that was copied, even when an edit keeps the same message ID.

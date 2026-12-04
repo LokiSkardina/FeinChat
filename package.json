@@ -1,6 +1,7 @@
 {
   "name": "feinchat",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "license": "MIT",
   "private": true,
   "description": "Personal portable chat for Windows",
   "main": "electron/main.cjs",
@@ -34,7 +35,8 @@
       "!**/node_modules{,/**}"
     ],
     "extraFiles": [
-      { "from": "assets/README.txt", "to": "README.txt" }
+      { "from": "assets/README.txt", "to": "README.txt" },
+      { "from": "LICENSE", "to": "LICENSE.txt" }
     ],
     "npmRebuild": false,
     "win": {

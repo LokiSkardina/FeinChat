@@ -4,7 +4,8 @@ const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { openStore } = require('./store.cjs');
 const { createGeneration } = require('./generation.cjs');
-const { MAX_TEXT, UserError, requireInput, id, text, providerInput, generationParameters } = require('./input.cjs');
+const { fetchModels } = require('./models.cjs');
+const { MAX_TEXT, UserError, requireInput, id, text, providerInput, chatParameters, presetInput } = require('./input.cjs');
 
 const projectDir = path.join(__dirname, '..');
 const dataDir = path.join(app.isPackaged ? path.dirname(process.execPath) : projectDir, 'data');
@@ -17,6 +18,8 @@ let window;
 let store;
 let generation;
 let quitting = false;
+const catalogRequests = new Map();
+const catalogLifetime = new AbortController();
 
 app.setName('FeinChat');
 app.setAppUserModelId('personal.feinchat.desktop');
@@ -87,6 +90,24 @@ function installIpc() {
   };
   const messageText = (value) => text(value, MAX_TEXT, 'Message', { trim: false });
 
+  async function refreshModels(providerId) {
+    const config = existingProvider(providerId);
+    requireInput(config.apiKey, 'Save an API key before fetching models.');
+    const previous = catalogRequests.get(config.id);
+    if (previous?.config.apiKey === config.apiKey && previous.config.baseUrl === config.baseUrl) return previous.pending;
+    const pending = (async () => {
+      const models = await fetchModels(config, { signal: catalogLifetime.signal });
+      requireInput(!quitting, 'Operation unavailable.');
+      return store.saveModels(config.id, models, config);
+    })();
+    catalogRequests.set(config.id, { config, pending });
+    try {
+      return await pending;
+    } finally {
+      if (catalogRequests.get(config.id)?.pending === pending) catalogRequests.delete(config.id);
+    }
+  }
+
   const commands = {
     read: () => {},
     'appearance:theme': ({ theme }) => {
@@ -115,9 +136,19 @@ function installIpc() {
       store.setDefaultProvider(provider.id);
     },
     'chat:model': ({ chatId, providerId, model, parameters }) => {
-      const overrides = parameters === undefined ? undefined : generationParameters(parameters);
-      store.applyProvider(editableChat(chatId).id, existingProvider(providerId).id, text(model, 256, 'Model ID'), overrides);
+      const chat = existingChat(chatId);
+      const provider = existingProvider(providerId);
+      const overrides = parameters === undefined ? undefined : chatParameters(parameters);
+      requireInput(new URL(chat.baseUrl).origin === new URL(provider.baseUrl).origin || parameters?.hostConfirmed === true,
+        'Confirm the new API host before applying these settings. Future requests may send this chat history there.');
+      store.applyProvider(chat.id, provider.id, text(model, 256, 'Model ID'), overrides);
     },
+    'models:read': ({ providerId }) => store.models(existingProvider(providerId).id),
+    'models:refresh': ({ providerId }) => refreshModels(providerId),
+    'preset:save': ({ preset }) => store.savePreset(presetInput(preset)),
+    'preset:rename': ({ presetId, name }) => store.renamePreset(id(presetId), text(name, 120, 'Preset name')),
+    'preset:delete': ({ presetId }) => store.deletePreset(id(presetId)),
+    'message:branch': ({ chatId, messageId }) => store.branchChat(existingChat(chatId).id, id(messageId)),
     'message:edit': ({ chatId, messageId, lastId, confirmed, content }) => {
       const chat = existingChat(chatId);
       const target = store.message(chat.id, id(messageId));
@@ -156,6 +187,7 @@ function installIpc() {
   const operationErrors = {
     'message:copy': 'Could not copy text to the clipboard.',
     'link:open': 'Could not open the link in your browser.',
+    'models:refresh': 'Could not refresh the model catalog. You can enter a model ID manually.',
   };
   ipcMain.handle('feinchat:request', async (event, command, args = {}) => {
     if (quitting || !window || event.sender !== window.webContents ||
@@ -170,7 +202,12 @@ function installIpc() {
         return { ok: true };
       }
       if (command === 'chat:read') return { ok: true, chat: value };
-      return { ok: true, state: snapshot(), savedProviderId: command === 'provider:save' ? value : undefined };
+      if (command === 'models:read' || command === 'models:refresh') return { ok: true, catalog: await value };
+      return {
+        ok: true, state: snapshot(),
+        savedProviderId: command === 'provider:save' ? value : undefined,
+        savedPresetId: command === 'preset:save' ? value : undefined,
+      };
     } catch (error) {
       const message = operationErrors[command] ??
         'Could not complete the operation. Check write access to the data folder and available disk space.';
@@ -237,6 +274,7 @@ async function start() {
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
   quitting = true;
+  catalogLifetime.abort();
   generation?.close();
 });
 app.on('will-quit', () => store?.close());

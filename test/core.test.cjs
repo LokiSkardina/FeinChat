@@ -55,6 +55,10 @@ test('appearance migration preserves a version 1 chat, usage and legacy provider
   const legacy = new DatabaseSync(filename);
   try {
     legacy.exec(`
+      DROP TABLE presets;
+      DROP TABLE modelCatalog;
+      ALTER TABLE chats DROP COLUMN systemInstructions;
+      ALTER TABLE chats DROP COLUMN assistantName;
       DROP TABLE appearance;
       ALTER TABLE chats DROP COLUMN temperatureOverride;
       ALTER TABLE chats DROP COLUMN maxTokensOverride;
@@ -115,6 +119,10 @@ test('version 2 migration retains data and leaves chat generation values inherit
   let rows;
   try {
     old.exec(`
+      DROP TABLE presets;
+      DROP TABLE modelCatalog;
+      ALTER TABLE chats DROP COLUMN systemInstructions;
+      ALTER TABLE chats DROP COLUMN assistantName;
       ALTER TABLE chats DROP COLUMN temperatureOverride;
       ALTER TABLE chats DROP COLUMN maxTokensOverride;
       PRAGMA user_version = 2;
@@ -139,11 +147,13 @@ test('version 2 migration retains data and leaves chat generation values inherit
     assert.equal(db.provider(providerId).apiKey, preset.apiKey);
     const actual = new DatabaseSync(filename, { readOnly: true });
     try {
-      assert.equal(actual.prepare('PRAGMA user_version').get().user_version, 3);
+      assert.equal(actual.prepare('PRAGMA user_version').get().user_version, 4);
       for (const table of ['providers', 'messages', 'requests']) {
         assert.deepEqual(actual.prepare('SELECT * FROM ' + table).all(), rows[table]);
       }
-      const chats = actual.prepare('SELECT * FROM chats').all().map(({ temperatureOverride, maxTokensOverride, ...rest }) => rest);
+      const chats = actual.prepare('SELECT * FROM chats').all().map(({
+        temperatureOverride, maxTokensOverride, systemInstructions, assistantName, ...rest
+      }) => rest);
       assert.deepEqual(chats, rows.chats.map((row) => ({ ...row })));
     } finally {
       actual.close();

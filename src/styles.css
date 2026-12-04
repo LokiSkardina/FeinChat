@@ -277,7 +277,7 @@ textarea { line-height: 1.6; resize: vertical; }
   border-radius: 15px 15px 5px 15px;
   background: var(--user-message);
 }
-.message-role { margin-block-end: 4px; color: var(--subtle); font-size: .81rem; font-weight: 650; }
+.message-role { margin-block-end: 4px; color: var(--subtle); font-size: .81rem; font-weight: 650; overflow-wrap: anywhere; }
 .message-text { min-inline-size: 0; overflow-wrap: anywhere; font-size: 15px; line-height: 1.65; }
 .message-text :where(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, hr) { margin: 0; }
 .message-text :where(h1, h2, h3, h4, h5, h6) { font-weight: 650; line-height: 1.3; }

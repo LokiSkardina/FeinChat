@@ -46,6 +46,31 @@ function generationParameters(value) {
   return { temperature: value.temperature, maxTokens: value.maxTokens };
 }
 
+function chatParameters(value) {
+  return {
+    ...generationParameters(value),
+    ...(value.systemInstructions !== undefined && {
+      systemInstructions: text(value.systemInstructions, 16_000, 'System instructions', { trim: false, optional: true }),
+    }),
+    ...(value.assistantName !== undefined && {
+      assistantName: text(value.assistantName, 100, 'Assistant display name', { optional: true }),
+    }),
+  };
+}
+
+function presetInput(value) {
+  requireInput(value && typeof value === 'object' && !Array.isArray(value));
+  return {
+    id: value.id === null ? null : id(value.id),
+    name: text(value.name, 120, 'Preset name'),
+    providerId: value.providerId === null ? null : id(value.providerId),
+    model: text(value.model, 256, 'Model ID', { optional: true }),
+    systemInstructions: '',
+    assistantName: '',
+    ...chatParameters(value),
+  };
+}
+
 function providerInput(value) {
   requireInput(value && typeof value === 'object');
   const apiKey = text(value.apiKey, 4096, 'API key', { optional: true });
@@ -63,4 +88,4 @@ function providerInput(value) {
   };
 }
 
-module.exports = { MAX_TEXT, MAX_CONTEXT, UserError, requireInput, id, text, providerInput, generationParameters };
+module.exports = { MAX_TEXT, MAX_CONTEXT, UserError, requireInput, id, text, providerInput, generationParameters, chatParameters, presetInput };

@@ -25,7 +25,7 @@ function openStore(filename) {
     db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
     transaction(() => {
       const version = query('PRAGMA user_version').get().user_version;
-      requireInput(version <= 3, 'The database was created by a newer version of FeinChat.');
+      requireInput(version <= 4, 'The database was created by a newer version of FeinChat.');
       if (version === 0) {
         db.exec(`
           CREATE TABLE providers (
@@ -92,6 +92,28 @@ function openStore(filename) {
           PRAGMA user_version = 3;
         `);
       }
+      if (version < 4) {
+        db.exec(`
+          ALTER TABLE chats ADD COLUMN systemInstructions TEXT NOT NULL DEFAULT '';
+          ALTER TABLE chats ADD COLUMN assistantName TEXT NOT NULL DEFAULT '';
+          CREATE TABLE presets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            providerId INTEGER REFERENCES providers(id) ON DELETE SET NULL,
+            model TEXT NOT NULL,
+            temperature REAL,
+            maxTokens INTEGER,
+            systemInstructions TEXT NOT NULL,
+            assistantName TEXT NOT NULL
+          ) STRICT;
+          CREATE TABLE modelCatalog (
+            providerId INTEGER PRIMARY KEY REFERENCES providers(id) ON DELETE CASCADE,
+            models TEXT NOT NULL,
+            updatedAt INTEGER NOT NULL
+          ) STRICT;
+          PRAGMA user_version = 4;
+        `);
+      }
       query("UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'").run();
     });
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
@@ -120,7 +142,7 @@ function openStore(filename) {
 
   const chat = (id) => query(`
     SELECT chats.*, providers.name AS providerName FROM chats
-    JOIN providers ON providers.id = chats.providerId WHERE chats.id = ?
+    LEFT JOIN providers ON providers.id = chats.providerId WHERE chats.id = ?
   `).get(id);
   const selectChat = (id) => query('UPDATE preferences SET chatId = ? WHERE id = 1').run(id);
   const touch = (id) => query('UPDATE chats SET updatedAt = ? WHERE id = ?').run(Date.now(), id);
@@ -148,11 +170,12 @@ function openStore(filename) {
       SELECT id, name, baseUrl, model, temperature, maxTokens, length(apiKey) > 0 AS hasKey
       FROM providers ORDER BY id
     `).all();
+    const presets = query('SELECT * FROM presets ORDER BY name COLLATE NOCASE, id').all();
     const details = selected.chatId === null ? null : {
       ...chatDetails(selected.chatId),
       messages: query('SELECT * FROM messages WHERE chatId = ? ORDER BY id').all(selected.chatId),
     };
-    return { chats, providers, selected, theme: theme(), chat: details };
+    return { chats, providers, presets, selected, theme: theme(), chat: details };
   }
 
   function chatDetails(id) {
@@ -179,16 +202,38 @@ function openStore(filename) {
         UPDATE providers SET name = ?, baseUrl = ?, apiKey = ?, model = ?, temperature = ?, maxTokens = ?
         WHERE id = ?
       `).run(config.name, config.baseUrl, apiKey, config.model, config.temperature, config.maxTokens, config.id);
+      if (config.baseUrl !== previous.baseUrl || apiKey !== previous.apiKey) {
+        query('DELETE FROM modelCatalog WHERE providerId = ?').run(config.id);
+      }
       if (apiKey && !hasConfigured) setDefaultProvider(config.id);
       return config.id;
+    });
+  }
+
+  function models(providerId) {
+    const row = query('SELECT models, updatedAt FROM modelCatalog WHERE providerId = ?').get(providerId);
+    return row ? { models: JSON.parse(row.models), updatedAt: row.updatedAt } : null;
+  }
+
+  function saveModels(providerId, entries, expectedProvider) {
+    return transaction(() => {
+      const current = provider(providerId);
+      requireInput(current && current.baseUrl === expectedProvider.baseUrl && current.apiKey === expectedProvider.apiKey,
+        'The connection changed while loading models. Refresh the catalog again.');
+      const updatedAt = Date.now();
+      query(`
+        INSERT INTO modelCatalog (providerId, models, updatedAt) VALUES (?, ?, ?)
+        ON CONFLICT (providerId) DO UPDATE SET models = excluded.models, updatedAt = excluded.updatedAt
+      `).run(providerId, JSON.stringify(entries), updatedAt);
+      return { models: entries, updatedAt };
     });
   }
 
   function createChat() {
     return transaction(() => {
       const { providerId } = preferences();
-      requireInput(providerId !== null, 'Add an API connection first.');
       const active = provider(providerId);
+      requireInput(active, 'Add an API connection first.');
       const result = query(`
         INSERT INTO chats (name, updatedAt, providerId, baseUrl, model, temperature, maxTokens)
         VALUES ('New chat', ?, ?, ?, ?, ?, ?)
@@ -213,15 +258,77 @@ function openStore(filename) {
     requireInput(config, 'Connection not found.');
     const current = chat(chatId);
     requireInput(current, 'Chat not found.');
-    const overrides = parameters ?? {
-      temperature: current.temperatureOverride,
-      maxTokens: current.maxTokensOverride,
-    };
+    const {
+      temperature = current.temperatureOverride,
+      maxTokens = current.maxTokensOverride,
+      systemInstructions = current.systemInstructions,
+      assistantName = current.assistantName,
+    } = parameters ?? {};
     query(`
       UPDATE chats SET providerId = ?, baseUrl = ?, model = ?, temperature = ?, maxTokens = ?,
-        temperatureOverride = ?, maxTokensOverride = ? WHERE id = ?
+        temperatureOverride = ?, maxTokensOverride = ?, systemInstructions = ?, assistantName = ? WHERE id = ?
     `).run(config.id, config.baseUrl, model, config.temperature, config.maxTokens,
-      overrides.temperature, overrides.maxTokens, chatId);
+      temperature, maxTokens, systemInstructions, assistantName, chatId);
+  }
+
+  function savePreset(config) {
+    const values = [config.name, config.providerId, config.model, config.temperature, config.maxTokens,
+      config.systemInstructions, config.assistantName];
+    if (config.id === null) {
+      return query(`
+        INSERT INTO presets (name, providerId, model, temperature, maxTokens, systemInstructions, assistantName)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(...values).lastInsertRowid;
+    }
+    const result = query(`
+      UPDATE presets SET name = ?, providerId = ?, model = ?, temperature = ?, maxTokens = ?,
+        systemInstructions = ?, assistantName = ? WHERE id = ?
+    `).run(...values, config.id);
+    requireInput(result.changes, 'Preset not found.');
+    return config.id;
+  }
+
+  function renamePreset(id, name) {
+    const result = query('UPDATE presets SET name = ? WHERE id = ?').run(name, id);
+    requireInput(result.changes, 'Preset not found.');
+  }
+
+  function deletePreset(id) {
+    const result = query('DELETE FROM presets WHERE id = ?').run(id);
+    requireInput(result.changes, 'Preset not found.');
+  }
+
+  function branchChat(chatId, messageId) {
+    return transaction(() => {
+      const source = chat(chatId);
+      requireInput(source, 'Chat not found.');
+      const anchor = message(chatId, messageId);
+      requireInput(anchor, 'Message not found.');
+      requireInput(anchor.status !== 'streaming', 'Wait for this response to finish or stop it before branching.');
+      requireInput(provider(source.providerId), 'Choose an available connection in Chat settings before branching.');
+      const nameExists = query('SELECT 1 FROM chats WHERE name = ? COLLATE NOCASE LIMIT 1');
+      let counter = 1;
+      let name;
+      do {
+        const suffix = counter === 1 ? ' — Branch' : ` — Branch ${counter}`;
+        const base = source.name.slice(0, 120 - suffix.length).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
+        name = base + suffix;
+        counter++;
+      } while (nameExists.get(name));
+      const cloned = query(`
+        INSERT INTO chats (name, updatedAt, providerId, baseUrl, model, temperature, maxTokens,
+          temperatureOverride, maxTokensOverride, systemInstructions, assistantName)
+        SELECT ?, ?, providerId, baseUrl, model, temperature, maxTokens,
+          temperatureOverride, maxTokensOverride, systemInstructions, assistantName
+        FROM chats WHERE id = ?
+      `).run(name, Date.now(), chatId).lastInsertRowid;
+      query(`
+        INSERT INTO messages (chatId, role, text, status, error)
+        SELECT ?, role, text, status, error FROM messages WHERE chatId = ? AND id <= ? ORDER BY id
+      `).run(cloned, chatId, messageId);
+      selectChat(cloned);
+      return cloned;
+    });
   }
 
   function requireCurrentTail(chatId, tailId) {
@@ -280,7 +387,7 @@ function openStore(filename) {
         WHERE chatId = ? AND length(trim(text)) > 0 ORDER BY id
       `).all(chatId);
       requireInput(context.some((item) => item.role === 'user'), 'A user message is required for the request.');
-      requireInput(context.reduce((size, item) => size + item.content.length, 0) <= MAX_CONTEXT,
+      requireInput(context.reduce((size, item) => size + item.content.length, config.systemInstructions?.length ?? 0) <= MAX_CONTEXT,
         'The history exceeds the local request size limit. Shorten it or open a new chat.');
       const messageId = append.run(chatId, 'assistant', '', 'streaming').lastInsertRowid;
       const requestId = query('INSERT INTO requests (chatId, endpoint) VALUES (?, ?)')
@@ -307,7 +414,7 @@ function openStore(filename) {
 
   return {
     snapshot, provider, chat, chatDetails, createChat, selectChat, deleteChat, saveProvider, applyProvider, message, changeMessage,
-    beginGeneration, saveProgress, finishGeneration,
+    beginGeneration, saveProgress, finishGeneration, models, saveModels, savePreset, renamePreset, deletePreset, branchChat,
     setDefaultProvider, theme,
     setTheme: (theme) => query('UPDATE appearance SET theme = ? WHERE id = 1').run(theme),
     renameChat: (id, name) => query('UPDATE chats SET name = ? WHERE id = ?').run(name, id),

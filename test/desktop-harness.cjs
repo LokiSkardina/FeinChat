@@ -5,6 +5,8 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const calls = [];
+const modelCalls = [];
+let modelRefreshFails = false;
 const externalLinks = [];
 const scriptedReplies = [];
 let aborted = false;
@@ -111,6 +113,13 @@ function stream(text, { signal, stop = false, usage, continuation = '\nВтор�
 }
 
 global.fetch = async (url, options) => {
+  if (options.method === 'GET') {
+    modelCalls.push({ url: url.href, key: options.headers.Authorization, body: options.body });
+    if (modelRefreshFails) return Response.json({ error: 'Temporary catalog error' }, { status: 503 });
+    return Response.json({ data: [
+      { id: 'fixture/editor', name: 'Story Editor' }, { id: 'fixture/other', name: 'Other Model' },
+    ] });
+  }
   const data = JSON.parse(options.body);
   const call = { url: url.href, key: options.headers.Authorization.slice(7), data };
   calls.push(call);
@@ -312,7 +321,7 @@ async function run(phase) {
     await pointerClick(selector);
   }
   const catalogButton = '.provider-card';
-  const chatPicker = '.chat-settings-form select';
+  const chatPicker = '.chat-settings-form select[name="providerId"]';
   const row = (providerId) => `.connection-row[data-connection-id="${providerId}"]`;
   const options = (selector) => ui((matches) => Array.from(document.querySelector(matches).options, (option) => [
     option.value, option.textContent.trim(),
@@ -402,6 +411,7 @@ async function run(phase) {
     assert.ok(await ui(() => !document.querySelector('dialog[aria-label="Chat settings"] input[name="apiKey"], dialog[aria-label="Chat settings"] input[name="baseUrl"]')));
     await input(chatPicker, String(providerId));
     if (model) await input('.chat-settings-form input[name="model"]', model);
+    if (await box('input[name="hostConfirmed"]')) await click('input[name="hostConfirmed"]');
     await button('Apply to chat');
     await until('applied chat parameters for ' + providerId, async () => {
       const current = (await read()).chat;
@@ -465,6 +475,139 @@ async function run(phase) {
     await button('Delete', '.chat-actions button');
     await button('Delete', 'dialog[open] button');
     await until('deleted fixture ' + name, async () => !(await read()).chats.some((chat) => chat.name === name));
+  }
+
+  async function checkV02(backup) {
+    const source = await namedChat('Draft bench');
+    const selectChat = async (name) => {
+      await click(`.chat-name[title="${name}"]`);
+      return until(name + ' selected', async () => {
+        const { chat } = await read();
+        return chat.name === name && chat;
+      });
+    };
+    const selectPreset = 'select[name="presetId"]';
+    const modelField = '.chat-settings-form input[name="model"]';
+    const prompt = 'Give concise fiction feedback.';
+    const generationCount = calls.length;
+    await openChatParameters(source.name);
+    await button('Browse models');
+    await content('No saved catalog');
+    assert.equal(modelCalls.length, 0);
+    await button('Refresh models');
+    await content('Story Editor');
+    assert.deepEqual(modelCalls, [{ url: new URL(backup.baseUrl + '/models').href, key: 'Bearer ' + backupKey, body: undefined }]);
+    await input('input[aria-label="Search models"]', 'editor');
+    await until('catalog search by ID', () => ui(() => document.querySelectorAll('.model-picker-options li').length === 1));
+    await click('.model-picker-options button');
+    assert.equal(await ui((selector) => document.querySelector(selector).value, modelField), 'fixture/editor');
+    await button('Browse models');
+    await content('Story Editor');
+    assert.equal(modelCalls.length, 1);
+    modelRefreshFails = true;
+    await button('Refresh models');
+    await content('HTTP 503');
+    assert.equal(await ui(() => document.querySelectorAll('.model-picker-options li').length), 2);
+    await button('Browse models');
+    await input(modelField, 'fixture/manual-editor');
+    await input('input[name="assistantName"]', 'Draft Editor');
+    await input('textarea[name="systemInstructions"]', prompt);
+    await button('Save as preset');
+    await input('input[name="presetName"]', 'Editor preset');
+    await button('Save preset');
+    await content('Preset saved.');
+    const preset = (await read()).presets.find(({ name }) => name === 'Editor preset');
+    assert.equal(preset.model, 'fixture/manual-editor');
+    assert.equal(preset.temperature, null);
+    assert.equal(preset.maxTokens, null);
+    assert.equal((await read()).chat.systemInstructions, '');
+    await button('Apply to chat');
+    await content('Chat settings saved.');
+    await capture('v02-chat-settings');
+    const previousSize = win.getSize();
+    await resize(win.getMinimumSize());
+    await until('small settings scroll', () => ui(() => {
+      const body = document.querySelector('dialog[open] .settings-body');
+      return body.scrollHeight > body.clientHeight && body.scrollWidth <= body.clientWidth + 1;
+    }));
+    await useSetting('textarea[name="systemInstructions"]');
+    await pointerClick('.chat-settings-footer button[type="submit"]');
+    await content('Chat settings saved.');
+    await resize(previousSize);
+    await closeSettings();
+    assert.equal(calls.length, generationCount);
+
+    scriptedReplies.push(() => Response.json({
+      choices: [{ message: { content: 'Example draft response.' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 4, completion_tokens: 5, total_tokens: 9, cost: 0.02, currency: 'USD' },
+    }));
+    await send('Review this opening.');
+    await content('Example draft response.');
+    await waitForReply();
+    assert.deepEqual(calls[generationCount].data.messages, [
+      { role: 'system', content: prompt }, { role: 'user', content: 'Review this opening.' },
+    ]);
+    assert.equal(await ui(() => document.querySelector('.assistant .message-role').textContent), 'Draft Editor');
+    const original = (await read()).chat;
+    assert.equal(original.usage.costs[0].amount, 0.02);
+
+    await button('Branch into new chat', '.message.user button');
+    const userBranch = await until('branch from user message', async () => {
+      const { chat } = await read();
+      return chat.id !== source.id && chat;
+    });
+    assert.equal(userBranch.name, 'Draft bench — Branch');
+    assert.deepEqual(userBranch.messages.map(({ role, text }) => [role, text]), [['user', 'Review this opening.']]);
+    assert.ok(await box('.send[aria-label="Get response"]'));
+    assert.equal(userBranch.systemInstructions, prompt);
+    assert.equal(userBranch.usage.requests, 0);
+    await selectChat(source.name);
+    await button('Branch into new chat', '.message.assistant button');
+    const assistantBranch = await until('branch from assistant message', async () => {
+      const { chat } = await read();
+      return chat.id !== source.id && chat.id !== userBranch.id && chat;
+    });
+    assert.equal(assistantBranch.name, 'Draft bench — Branch 2');
+    assert.deepEqual(assistantBranch.messages.map(({ role, text }) => [role, text]), original.messages.map(({ role, text }) => [role, text]));
+    assert.equal(assistantBranch.usage.requests, 0);
+    assert.equal(assistantBranch.assistantName, 'Draft Editor');
+
+    await selectChat(userBranch.name);
+    await openChatParameters(userBranch.name);
+    await input(selectPreset, String(preset.id));
+    await button('Rename preset');
+    await input('input[name="presetName"]', 'Revised editor');
+    await button('Save name');
+    await content('Preset renamed.');
+    await input('textarea[name="systemInstructions"]', 'Review pacing.');
+    await button('Update preset');
+    await button('Replace preset');
+    await content('Preset updated.');
+    assert.equal((await read()).chat.systemInstructions, prompt);
+    await closeSettings();
+    const newChat = await namedChat('Preset recipient');
+    assert.equal(newChat.systemInstructions, '');
+    await openChatParameters(newChat.name);
+    await input(selectPreset, String(preset.id));
+    assert.equal(await ui(() => document.querySelector('textarea[name="systemInstructions"]').value), 'Review pacing.');
+    await button('Apply to chat');
+    await content('Chat settings saved.');
+    assert.equal((await read()).chat.systemInstructions, 'Review pacing.');
+    assert.equal((await read()).chat.maxTokensOverride, null);
+    await button('Delete preset');
+    await button('Delete preset');
+    await content('Preset deleted.');
+    assert.equal((await read()).chat.systemInstructions, 'Review pacing.');
+    await closeSettings();
+    await removeCurrentChat();
+    await selectChat(userBranch.name);
+    await removeCurrentChat();
+    await selectChat(source.name);
+    assert.deepEqual((await read()).chat, original);
+    await removeCurrentChat();
+    await selectChat(assistantBranch.name);
+    assert.equal((await read()).chat.messages.length, 2);
+    assert.equal(calls.length, generationCount + 1, 'Settings, presets, catalogs and branching start no generations');
   }
 
   async function checkConversationGeometry() {
@@ -910,6 +1053,23 @@ async function run(phase) {
     assert.equal(await ui(() => document.querySelector('.user .message-text h2').textContent), 'Исправленный вопрос');
     assert.equal(await ui(() => document.querySelector('.assistant .message-text h3').textContent), 'Ручной ответ');
     assert.equal(calls.length, 0, 'Restarting with a saved conversation must not start a generation');
+    await click('.chat-name[title="Draft bench — Branch 2"]');
+    const branched = await until('branch survives restart', async () => {
+      const { chat } = await read();
+      return chat.name === 'Draft bench — Branch 2' && chat;
+    });
+    assert.equal(branched.systemInstructions, 'Give concise fiction feedback.');
+    assert.equal(branched.assistantName, 'Draft Editor');
+    assert.equal(branched.messages.at(-1).text, 'Example draft response.');
+    assert.equal(branched.usage.requests, 0);
+    await openChatParameters(branched.name);
+    await button('Browse models');
+    await content('Story Editor');
+    assert.equal(modelCalls.length, 0);
+    await closeSettings();
+    await removeCurrentChat();
+    await click(`.chat-name[title="${markdownChat}"]`);
+    await until('markdown chat reselected', async () => (await read()).chat.name === markdownChat);
     await chatActions(markdownChat);
     await button('Delete', '.chat-actions button');
     await button('Delete', 'dialog button');
@@ -1046,6 +1206,7 @@ async function run(phase) {
   await until('original chat is restored', async () => (await read()).chat.name === 'Основной чат');
 
   await checkChatGeneration(primary, backup, manual);
+  await checkV02(backup);
   await click('.new-chat');
   await until('markdown test chat is created', async () => (await read()).chat.name === 'New chat');
   await chatActions('New chat');

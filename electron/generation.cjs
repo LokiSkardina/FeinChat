@@ -82,6 +82,7 @@ function createGeneration(store, emit, storageError) {
     start(config, command) {
       requireInput(!active, 'Wait for the current response to finish or press Stop.');
       const provider = store.provider(config.providerId);
+      requireInput(provider, 'Choose an available connection in Chat settings.');
       requireInput(provider.baseUrl === config.baseUrl,
         'The connection Base URL has changed. Open Chat settings and apply the connection again.');
       requireInput(provider.apiKey, 'Add an API key in Connections.');
@@ -89,6 +90,7 @@ function createGeneration(store, emit, storageError) {
       const request = store.beginGeneration(config, command);
       if (!request) return;
       const { context, messageId, requestId } = request;
+      if (config.systemInstructions?.trim()) context.unshift({ role: 'system', content: config.systemInstructions });
       const job = {
         chatId: config.id, messageId, requestId, controller: new AbortController(),
         text: '', saved: '', lastSavedAt: 0, timer: null, usage: {},

@@ -12,7 +12,10 @@ $headers = [IO.File]::ReadAllBytes($buildExe)
 $nt = [BitConverter]::ToInt32($headers, 60)
 if ([BitConverter]::ToUInt16($headers, $nt + 4) -ne 0x8664) { throw 'Expected Windows x64.' }
 if ([BitConverter]::ToUInt16($headers, $nt + 92) -ne 2) { throw 'Expected the Windows GUI subsystem.' }
-if ((Get-Item -LiteralPath $buildExe).VersionInfo.ProductName -ne 'FeinChat') { throw 'Incorrect executable metadata.' }
+$versionInfo = (Get-Item -LiteralPath $buildExe).VersionInfo
+if ($versionInfo.ProductName -ne 'FeinChat') { throw 'Incorrect executable metadata.' }
+$manifest = Get-Content -LiteralPath (Join-Path $project 'package.json') -Raw | ConvertFrom-Json
+if ($versionInfo.FileVersion -notin @($manifest.version, ($manifest.version + '.0'))) { throw 'Incorrect executable version.' }
 
 $tmp = Join-Path $project '.cache\tmp'
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -73,6 +76,7 @@ db.createChat();
 const chat = db.snapshot().chat;
 db.renameChat(chat.id, 'Relocated history');
 db.pinChat(chat.id, true);
+db.applyProvider(chat.id, chat.providerId, chat.model, {temperature: 0, maxTokens: 1234});
 const completed = db.beginGeneration(chat, {mode: 'send', tailId: null, text: 'Earlier portable context'});
 db.finishGeneration({...completed, text: 'Earlier portable answer', usage: {
   inputTokens: 7, outputTokens: 5, totalTokens: 12, cost: 0.004, currency: 'USD',
@@ -82,7 +86,7 @@ db.saveProgress(job.messageId, 'Saved partial');
 db.close();
 // Emulate the prior schema without changing any real user database.
 const legacy = new DatabaseSync(process.argv[1]);
-legacy.exec('ALTER TABLE chats DROP COLUMN temperatureOverride; ALTER TABLE chats DROP COLUMN maxTokensOverride; PRAGMA user_version = 2;');
+legacy.exec('DROP TABLE presets; DROP TABLE modelCatalog; ALTER TABLE chats DROP COLUMN systemInstructions; ALTER TABLE chats DROP COLUMN assistantName; PRAGMA user_version = 3;');
 legacy.close();
 '@
     node -e $seed (Join-Path $first 'data\feinchat.sqlite3')
@@ -93,16 +97,22 @@ const assert = require('node:assert/strict');
 const {DatabaseSync} = require('node:sqlite');
 const {openStore} = require('./electron/store.cjs');
 const legacy = new DatabaseSync(process.argv[1], {readOnly: true});
-assert.equal(legacy.prepare('PRAGMA user_version').get().user_version, 3);
-const parameters = legacy.prepare('SELECT temperatureOverride, maxTokensOverride FROM chats').get();
-assert.equal(parameters.temperatureOverride, null);
-assert.equal(parameters.maxTokensOverride, null);
+assert.equal(legacy.prepare('PRAGMA user_version').get().user_version, 4);
+const parameters = legacy.prepare('SELECT temperatureOverride, maxTokensOverride, systemInstructions, assistantName FROM chats').get();
+assert.equal(parameters.temperatureOverride, 0);
+assert.equal(parameters.maxTokensOverride, 1234);
+assert.equal(parameters.systemInstructions, '');
+assert.equal(parameters.assistantName, '');
 legacy.close();
 const db = openStore(process.argv[1]);
 const chat = db.snapshot().chat;
 assert.equal(chat.messages.at(-1).text, 'Saved partial');
 assert.equal(chat.messages.at(-1).status, 'interrupted');
-db.applyProvider(chat.id, chat.providerId, chat.model, {temperature: 0, maxTokens: 1234});
+db.applyProvider(chat.id, chat.providerId, chat.model, {temperature: 0, maxTokens: 1234,
+  systemInstructions: 'Synthetic portable instruction', assistantName: 'Portable editor'});
+db.savePreset({id: null, name: 'Portable template', providerId: chat.providerId, model: chat.model,
+  systemInstructions: 'Synthetic preset instruction', assistantName: 'Template editor', temperature: null, maxTokens: null});
+db.saveModels(chat.providerId, [{id: 'fixture/model', name: 'Fixture model'}], db.provider(chat.providerId));
 db.close();
 '@
     node -e $upgrade (Join-Path $first 'data\feinchat.sqlite3')
@@ -125,6 +135,10 @@ assert.equal(db.prepare('SELECT cost FROM requests WHERE cost IS NOT NULL').get(
 const parameters = db.prepare('SELECT temperatureOverride, maxTokensOverride FROM chats').get();
 assert.equal(parameters.temperatureOverride, 0);
 assert.equal(parameters.maxTokensOverride, 1234);
+assert.equal(db.prepare('SELECT systemInstructions FROM chats').get().systemInstructions, 'Synthetic portable instruction');
+assert.equal(db.prepare('SELECT assistantName FROM chats').get().assistantName, 'Portable editor');
+assert.equal(db.prepare('SELECT name FROM presets').get().name, 'Portable template');
+assert.equal(db.prepare('SELECT count(*) AS count FROM modelCatalog').get().count, 1);
 const row = db.prepare('SELECT text, status FROM messages ORDER BY id DESC LIMIT 1').get();
 assert.equal(row.text, 'Saved partial');
 assert.equal(row.status, 'interrupted');

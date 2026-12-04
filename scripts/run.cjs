@@ -45,7 +45,7 @@ switch (process.argv[2]) {
     break;
   case 'check':
     node('--test', 'test/core.test.cjs', 'test/audit-main.test.cjs',
-      'test/audit-store.test.cjs', 'test/audit-stream.test.cjs');
+      'test/audit-store.test.cjs', 'test/audit-stream.test.cjs', 'test/v02-models.test.cjs');
     build();
     node('test/desktop.cjs');
     node('test/audit-renderer.cjs');
